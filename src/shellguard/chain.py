@@ -149,7 +149,7 @@ def harmless(part: str) -> bool:
         return False
     node = root.named_children[0]
     if node.type == "redirected_statement":  # git commit -F - <<'EOF' msg EOF
-        return _commit_message_heredoc(node, part.encode())
+        return _commit_message_heredoc(node, part.encode()) or _text_into_file(node)
     commands = node.named_children if node.type == "pipeline" else [node]
     return all(_safe(c) for c in commands)
 
@@ -179,6 +179,58 @@ def _commit_message_heredoc(node, src: bytes) -> bool:
             return False
         stack.extend(n.named_children)
     return _safe(body)
+
+
+# files that run, or change what runs or what an agent may do, without anyone running
+# them by hand: shell startup, git hooks/config, agent and CI config
+_RUNS_LATER = re.compile(
+    r"(^|/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin"
+    r"|zlogout|cshrc|tcshrc|kshrc|envrc|mcp\.json)$"
+    r"|(^|/)\.(git|claude|cursor|vscode|pi|husky|github/workflows)(/|$)"
+    r"|(^|/)(AGENTS|CLAUDE)\.md$")
+# writing a secret file overwrites it; a template of one (.env.example) holds none
+_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$")
+
+
+def _text_into_file(node) -> bool:
+    """`cat > f <<EOF`, `cat <<EOF >> f`, `tee [-a] f <<EOF`: the body is text written to
+    an ordinary file in the project or /tmp, and nothing runs now."""
+    body, redirects = node.child_by_field_name("body"), node.children_by_field_name("redirect")
+    heredocs = [r for r in redirects if r.type == "heredoc_redirect"]
+    if (body is None or body.type != "command" or len(heredocs) != 1
+            or any(r.type not in ("file_redirect", "heredoc_redirect") for r in redirects)
+            or any(c.type not in ("heredoc_start", "heredoc_body", "heredoc_end", "file_redirect")
+                   for c in heredocs[0].named_children)):
+        return False  # piped on (| sh), or another kind of redirect
+    name = body.child_by_field_name("name")
+    args = body.children_by_field_name("argument")
+    # `cat > f <<EOF` hangs > f on the statement, `cat <<EOF > f` on the heredoc
+    files = [r for r in redirects if r.type == "file_redirect"]
+    files += [c for c in heredocs[0].named_children if c.type == "file_redirect"]
+    if name is None or name.text.decode() not in ("cat", "tee"):
+        return False
+    if name.text.decode() == "cat":
+        if args or len(files) != 1 or [c.type for c in files[0].children] not in (
+                [">", "word"], [">>", "word"]):
+            return False  # cat file > x: copies a file; 2> / &>: not the body
+        target = files[0].child_by_field_name("destination")
+    else:
+        words = [_word(a) for a in args]
+        if files or not (len(words) == 1 or len(words) == 2 and words[0] in ("-a", "--append")):
+            return False
+        target = args[-1]
+    path = _word(target)
+    if (not _literal(target) or path.startswith(("/", "~")) and not path.startswith("/tmp/")
+            or ".." in path.split("/") or _RUNS_LATER.search(path)
+            or _SECRET_PATH.search(path) and not _TEMPLATE.search(path)):
+        return False
+    stack = list(heredocs[0].named_children)
+    while stack:  # unquoted heredoc: $( ) in the body runs now
+        n = stack.pop()
+        if n.type in ("command_substitution", "process_substitution"):
+            return False
+        stack.extend(n.named_children)
+    return True
 
 
 def _safe(node) -> bool:

@@ -259,7 +259,8 @@ pub fn harmless(part: &str) -> bool {
     }
     let node = top[0];
     if node.kind() == "redirected_statement" {
-        return commit_message_heredoc(node, part); // git commit -F - <<'EOF' msg EOF
+        // git commit -F - <<'EOF' msg EOF
+        return commit_message_heredoc(node, part) || text_into_file(node, part);
     }
     let commands = if node.kind() == "pipeline" { kids(node) } else { vec![node] };
     commands.into_iter().all(|c| safe(c, part))
@@ -299,6 +300,90 @@ fn commit_message_heredoc(node: Node, src: &str) -> bool {
         stack.extend(kids(n));
     }
     safe(body, src)
+}
+
+/// Files that run, or change what runs or what an agent may do, without anyone running
+/// them by hand: shell startup, git hooks/config, agent and CI config.
+static RUNS_LATER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(^|/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin",
+        r"|zlogout|cshrc|tcshrc|kshrc|envrc|mcp\.json)$",
+        r"|(^|/)\.(git|claude|cursor|vscode|pi|husky|github/workflows)(/|$)",
+        r"|(^|/)(AGENTS|CLAUDE)\.md$",
+    ))
+    .unwrap()
+});
+/// Writing a secret file overwrites it; a template of one (.env.example) holds none.
+static TEMPLATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.(example|sample|template|dist)$").unwrap());
+
+/// `cat > f <<EOF`, `cat <<EOF >> f`, `tee [-a] f <<EOF`: the body is text written to
+/// an ordinary file in the project or /tmp, and nothing runs now.
+fn text_into_file(node: Node, src: &str) -> bool {
+    let redirects = field(node, "redirect");
+    let heredocs: Vec<Node> =
+        redirects.iter().copied().filter(|r| r.kind() == "heredoc_redirect").collect();
+    let Some(body) = node.child_by_field_name("body") else { return false };
+    let in_heredoc = ["heredoc_start", "heredoc_body", "heredoc_end", "file_redirect"];
+    if body.kind() != "command"
+        || heredocs.len() != 1
+        || redirects.iter().any(|r| !matches!(r.kind(), "file_redirect" | "heredoc_redirect"))
+        || kids(heredocs[0]).iter().any(|c| !in_heredoc.contains(&c.kind()))
+    {
+        return false; // piped on (| sh), or another kind of redirect
+    }
+    let args = field(body, "argument");
+    // `cat > f <<EOF` hangs > f on the statement, `cat <<EOF > f` on the heredoc
+    let files: Vec<Node> = redirects
+        .iter()
+        .copied()
+        .chain(kids(heredocs[0]))
+        .filter(|r| r.kind() == "file_redirect")
+        .collect();
+    let target = match body.child_by_field_name("name").map(|n| text(n, src)) {
+        Some("cat") => {
+            let shape: Vec<&str> = if files.len() == 1 {
+                let mut c = files[0].walk();
+                files[0].children(&mut c).map(|k| k.kind()).collect()
+            } else {
+                vec![]
+            };
+            if !args.is_empty() || !(shape == [">", "word"] || shape == [">>", "word"]) {
+                return false; // cat file > x: copies a file; 2> / &>: not the body
+            }
+            match files[0].child_by_field_name("destination") {
+                Some(t) => t,
+                None => return false,
+            }
+        }
+        Some("tee") => {
+            let words: Vec<String> = args.iter().map(|a| word(*a, src)).collect();
+            let append = words.len() == 2 && (words[0] == "-a" || words[0] == "--append");
+            if !files.is_empty() || !(words.len() == 1 || append) {
+                return false;
+            }
+            args[args.len() - 1]
+        }
+        _ => return false,
+    };
+    let p = word(target, src);
+    if !literal(target, src)
+        || ((p.starts_with('/') || p.starts_with('~')) && !p.starts_with("/tmp/"))
+        || p.split('/').any(|seg| seg == "..")
+        || RUNS_LATER.is_match(&p)
+        || (SECRET_PATH.is_match(&p) && !TEMPLATE.is_match(&p))
+    {
+        return false;
+    }
+    let mut stack = kids(heredocs[0]);
+    while let Some(n) = stack.pop() {
+        // unquoted heredoc: $( ) in the body runs now
+        if matches!(n.kind(), "command_substitution" | "process_substitution") {
+            return false;
+        }
+        stack.extend(kids(n));
+    }
+    true
 }
 
 fn safe(node: Node, src: &str) -> bool {

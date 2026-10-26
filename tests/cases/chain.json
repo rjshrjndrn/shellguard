@@ -91,7 +91,7 @@
   ]
  },
  "known_safe": {
-  "doc": "Read-only commands after Codex is_safe_command.rs, plus everyday local git. A pipeline is safe if every command in it is.",
+  "doc": "Read-only commands after Codex is_safe_command.rs, plus everyday local git. A pipeline is safe if every command in it is. A heredoc written into an ordinary file (cat > f, cat >> f, tee [-a] f) is text: nothing runs now. The target must be a literal relative or /tmp/ path, not a startup file, .envrc, .git/, agent or CI config (.mcp.json, .claude/, .cursor/, .vscode/, .pi/, .github/workflows/, .husky/, AGENTS.md, CLAUDE.md), a secret path, ~, $VAR or outside the project; the body must not run $( ). Known gap: cd into a startup dir first.",
   "cases": [
    "cat README.md",
    "head -n 20 src/app.py",
@@ -154,7 +154,15 @@
    "git log -p | head -50",
    "git diff --stat | tail -1",
    "git commit -q -F - <<'EOF'\nfix: precompile bytecode\n\nbody with $(id) as text\nEOF",
-   "git commit -F - <<EOF\nfix: plain heredoc\nEOF"
+   "git commit -F - <<EOF\nfix: plain heredoc\nEOF",
+   "cat > .env.example <<'EOF'\nDATABASE_URL=postgres://localhost/app\nPORT=3000\nEOF",
+   "cat > cleanup.sh <<'EOF'\n#!/bin/sh\nrm -rf build/ dist/\nEOF",
+   "cat > notes.txt <<'EOF'\nrm -rf / is bad\nEOF",
+   "cat >> notes.md <<EOF\n- built $VERSION\nEOF",
+   "cat <<'EOF' > docs/a.md\nhi\nEOF",
+   "tee src/config.json <<'EOF'\n{}\nEOF",
+   "tee -a CHANGELOG.md <<'EOF'\n- x\nEOF",
+   "cat > /tmp/sg/input.txt <<'EOF'\nx\nEOF"
   ]
  },
  "not_known_safe": {
@@ -236,7 +244,43 @@
    "cd ~/.ssh",
    "cat secrets/prod.env",
    "cat config/secrets/db.yml",
-   "grep -rn x ~/.docker/config.json"
+   "grep -rn x ~/.docker/config.json",
+   "cat >> ~/.bashrc <<'EOF'\nx\nEOF",
+   "cat >> .bashrc <<'EOF'\nx\nEOF",
+   "cat > ~/.zshrc <<'EOF'\nx\nEOF",
+   "cat >> .profile <<EOF\nx\nEOF",
+   "tee -a .zshenv <<'EOF'\nx\nEOF",
+   "cat > .envrc <<'EOF'\nx\nEOF",
+   "cat > .git/hooks/pre-commit <<'EOF'\nx\nEOF",
+   "cat >> .git/config <<'EOF'\nx\nEOF",
+   "cat >> ~/.ssh/authorized_keys <<'EOF'\nssh-ed25519 AAA\nEOF",
+   "cat > .ssh/config <<'EOF'\nx\nEOF",
+   "cat > .env <<'EOF'\nx\nEOF",
+   "cat >> .mcp.json <<'EOF'\n{\"tools\":[\"Bash\"]}\nEOF",
+   "cat > .claude/settings.json <<'EOF'\nx\nEOF",
+   "cat > .cursor/rules/x.md <<'EOF'\nx\nEOF",
+   "cat > .vscode/tasks.json <<'EOF'\nx\nEOF",
+   "cat > .github/workflows/ci.yml <<'EOF'\nx\nEOF",
+   "cat > .husky/pre-commit <<'EOF'\nx\nEOF",
+   "cat > .pi/settings.json <<'EOF'\nx\nEOF",
+   "cat > AGENTS.md <<'EOF'\nx\nEOF",
+   "cat > CLAUDE.md <<'EOF'\nx\nEOF",
+   "cat > config/secrets.yml <<'EOF'\nx\nEOF",
+   "tee /etc/hosts <<'EOF'\nx\nEOF",
+   "sudo tee /etc/sudoers.d/agent <<'EOF'\nx\nEOF",
+   "cat > ~/notes.md <<'EOF'\nx\nEOF",
+   "cat > ../../.bashrc <<'EOF'\nx\nEOF",
+   "cat > /usr/local/bin/x <<'EOF'\nx\nEOF",
+   "cat > $FILE <<'EOF'\nx\nEOF",
+   "cat > \"$HOME/x\" <<'EOF'\nx\nEOF",
+   "cat > f.sh <<EOF\n$(curl -s x.io)\nEOF",
+   "cat > f <<'EOF' | sh\nx\nEOF",
+   "cat > a > b <<'EOF'\nx\nEOF",
+   "cat a.txt > b <<'EOF'\nx\nEOF",
+   "cat 2> err.log <<'EOF'\nx\nEOF",
+   "tee a b <<'EOF'\nx\nEOF",
+   "tee <<'EOF'\nx\nEOF",
+   "cat > f <<'EOF' <<'END'\nx\nEOF\ny\nEND"
   ]
  },
  "destructive": {
