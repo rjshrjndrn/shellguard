@@ -1,4 +1,4 @@
-.PHONY: help test data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
+.PHONY: help test test-rust data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
 
 MODEL ?= baseline
 PI_EXT ?= $(HOME)/.pi/agent/extensions/shellguard
@@ -10,6 +10,9 @@ SG_NOT_OURS = map(select([.hooks[]?.command // "" | contains("shellguard/claude/
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
+
+test-rust: ## run the Rust port's tests (shared cases in tests/cases/)
+	cargo test -q --manifest-path rust/Cargo.toml
 
 test: ## run all tests (python + pi and claude hooks)
 	uv run pytest -q
