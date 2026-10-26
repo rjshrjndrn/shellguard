@@ -16,6 +16,7 @@ fn strings(v: &Value) -> Vec<String> {
 
 /// Run `check` on every case of `sections`; panic listing all that fail.
 fn run(sections: &[&str], check: impl Fn(&Value) -> Result<(), String>) {
+    let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // failures are collected and listed below
     let mut failed = vec![];
     let mut n = 0;
@@ -29,6 +30,7 @@ fn run(sections: &[&str], check: impl Fn(&Value) -> Result<(), String>) {
             }
         }
     }
+    std::panic::set_hook(hook);
     assert!(failed.is_empty(), "{}/{n} failed:\n{}", failed.len(), failed.join("\n"));
 }
 

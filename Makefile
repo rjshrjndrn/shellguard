@@ -1,4 +1,4 @@
-.PHONY: help test test-rust data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
+.PHONY: help test test-rust parity-rules data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
 
 MODEL ?= baseline
 PI_EXT ?= $(HOME)/.pi/agent/extensions/shellguard
@@ -14,8 +14,13 @@ help: ## list targets
 test-rust: ## run the Rust port's tests (shared cases in tests/cases/)
 	cargo test -q --manifest-path rust/Cargo.toml
 
-test: ## run all tests (python + pi and claude hooks)
+parity-rules: ## Rust rules == Python rules on every command in data/
+	cargo build -q --release --example rules_dump --manifest-path rust/Cargo.toml
+	uv run python scripts/parity_rules.py
+
+test: ## run all tests (python + rust + pi and claude hooks)
 	uv run pytest -q
+	cargo test -q --manifest-path rust/Cargo.toml
 	node --test hooks/pi/*.test.ts hooks/claude/*.test.ts
 
 data: ## download pinned dataset to data/raw/
