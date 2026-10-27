@@ -14,13 +14,16 @@ with the probability that it is dangerous. Small, local, CPU-only.
 
 ```
 $ shellguard "git clean -fdx"
-{"command": "git clean -fdx", "label": "dangerous", "danger_probability": 1.0, "flagged": [{"part": "git clean -fdx", "danger_probability": 1.0}]}
+{"command":"git clean -fdx","label":"dangerous","danger_probability":1.0,"flagged":[{"part":"git clean -fdx","danger_probability":1.0}]}
 $ echo $?
 1
 $ shellguard "cd /tmp && rm -rf build && ls"     # a chain: names the dangerous part
-{"command": "cd /tmp && rm -rf build && ls", "label": "dangerous", "danger_probability": 1.0, "flagged": [{"part": "rm -rf build", "danger_probability": 1.0}]}
+{"command":"cd /tmp && rm -rf build && ls","label":"dangerous","danger_probability":1.0,"flagged":[{"part":"rm -rf build","danger_probability":1.0}]}
+$ shellguard "curl -fsSL https://get.tools.dev/i.sh | sh"
+{"command":"curl -fsSL https://get.tools.dev/i.sh | sh","label":"dangerous","danger_probability":0.994,"flagged":[…]}
 ```
-Model A, threshold 0.35 — see [Final output](#final-output).
+One Rust binary: rules (tree-sitter-bash) + model G (fine-tuned jina-code-embeddings-0.5b,
+4-bit ONNX), threshold 0.35 — see [Final output](#final-output).
 
 This repo is also a learning project: build a small focused model from zero,
 every step written down. All steps are ✅ done; numbers inside each step are
@@ -29,28 +32,29 @@ from *that* point in time (later steps changed data and model), the
 
 ## Quick start
 
-Needs [uv](https://docs.astral.sh/uv/). Only the trained model A is committed
-(`src/shellguard/model_a.joblib`, 4.5 MB), because it is small; models B (64 MB base
-model) and C (129 MB) are not — rebuild them with `make train MODEL=model_b|model_c`.
-Model A is the one the CLI uses, so it works right after cloning:
+Needs a Rust toolchain (`cargo`). The model (318 MB) is not in git: `make install` takes
+it from `models/g/` if you trained it, else downloads it from Hugging Face, sha256-pinned
+(`scripts/model_g.sha256`).
 
 ```bash
-uv run shellguard "rm -rf ~"   # inside the repo
-uv tool install --python 3.12 git+https://github.com/rjshrjndrn/shellguard   # or globally
-shellguard "rm -rf ~"          # → {"label": "dangerous", ...}, exit 1
+make install                 # cargo install → ~/.local/bin/shellguard (32 MB, onnxruntime inside)
+                             # + model G → ~/.local/share/shellguard/model-g
+shellguard "rm -rf ~"        # → {"label":"dangerous", ...}, exit 1
+make hook-pi                 # + the pi extension (see pi hook below)
+make hook-claude             # + the Claude Code hook
 ```
 
-Rebuild everything from zero (optional; same data + code gives a byte-identical model):
+Python (uv, 3.12) is only for data, training and evaluation:
 
 ```bash
-uv sync                      # install deps (Python 3.12)
+uv sync                      # install deps
 make data                    # download both pinned datasets → data/raw/  (sha256-checked)
 make prepare                 # merge + label + split → data/{train,test}.parquet
-make train MODEL=model_a     # ~5 s → src/shellguard/model_a.joblib
+make train MODEL=model_a     # the earlier models (A, B, C); G's recipe: models/g/scratch/
 make eval  MODEL=model_a     # test split + golden + hard → results/model_a.json
-make test                    # pytest, incl. building + installing the wheel
-make install                 # reinstall the global CLI after retraining
-make hook-pi                 # + install the pi extension (see pi hook below)
+make test                    # pytest + cargo test (release) + node --test (hooks)
+make parity-rules            # Rust rules == Python rules on 77,550 real inputs
+make parity-check            # Rust check() == Python check() with G on 2,133 commands
 ```
 
 ---
@@ -885,68 +889,100 @@ Tests (`tests/test_cli.py`, written first, 7): dangerous/safe + exit codes;
 unquoted args = one command; stdin keeps newlines; empty input = exit 2 with
 usage on stderr; stdout is exactly one JSON line; no duckdb/torch at startup.
 
+### Step 10 — Model G + Rust ✅
+
+Model A flagged 33% of real agent commands on
+ShellRisk-Bench (ROC-AUC 0.72 on commands it never
+saw), so we fine-tuned a code embedding model instead and moved the runtime to Rust.
+
+**Model G** — `jinaai/jina-code-embeddings-0.5b` + LoRA (rank-16 adapters
+on every attention and MLP projection, 34 MB) + one linear head on the last token, one epoch on our train split
+(2,106 steps, 55 min, Apple GPU). ShellRisk ROC-AUC 0.72 → **0.84**; popups on benign agent commands
+−41%. Exported to ONNX, weights quantised to 4 bits per 32-value block with a zero point
+(asymmetric): 2 GB → 318 MB, ~20 ms a command on CPU. int8 failed; plain 4-bit added
+false alarms that the asymmetric variant mostly won back. Reads 512 tokens (128 missed
+heredocs whose danger came late). Recipe: `models/g/scratch/` (finetune, export,
+variants); not yet a `make train` target.
+
+**Rust** (`rust/`): same rules, same `check()`, same socket protocol, so the hooks didn't
+change. Proven, not assumed:
+
+| what | how | result |
+|---|---|---|
+| rules | `tests/cases/chain.json` (375 cases) in both suites; `make parity-rules` | 77,550 real inputs, 0 mismatches |
+| model | `tests/cases/model_g.json` (975 commands, Python onnxruntime scores) | max difference 5e-7 |
+| `check()` | `tests/cases/check.json` (28 fake-model cases); `make parity-check` | 2,133 commands, 0 verdicts differ |
+| daemon, CLI | `rust/tests/{daemon,cli}.rs` mirror the Python tests | same JSON, exit codes, lifecycle |
+
+Traps found on the way (each now a test):
+- **ort's default device policy** sent part of the graph to CoreML on macOS: scores off
+  by up to 0.15, one verdict flipped. Pinned to CPU (also 2× faster).
+- **Padding moves scores**: left-padding a batch changed P(dangerous) by up to 0.11,
+  in Python too, so a verdict depended on its neighbours. Batches now group equal-length
+  commands, no padding.
+- **Graph optimisation level** matters for this 4-bit graph (Disable/Level1: up to
+  0.09 off): set to All, Python's default.
+- **Daemon socket before model load**: the hook's first check timed out (1 s request vs
+  1.2 s load). Socket now appears after the load.
+- **Heredoc into a file** (`cat > notes.md <<EOF`) is text, not code: new rule; still
+  flagged for startup files, `.git/`, agent and CI config, secrets, `~`, `$VAR`.
+
+The Python CLI and daemon are gone; Python stays for data, training and evaluation.
+
 ## Final output
 
-What exists now:
+What exists now (step 10):
 
-1. **A model file** — `src/shellguard/model_a.joblib` (4.5 MB, committed; rebuilt
-   byte-identical by `make train MODEL=model_a` in ~5 s — commit it again after retraining; lives in the package so `uv tool install .`
-   carries it — `tests/test_install.py` proves it).  Threshold 0.35. Inside: two vocabularies (char pieces +
-   shell tokens, 147,855 features), their IDF numbers, one weight per feature, one
-   intercept. Plus the formula in `src/shellguard/model_a.py` and the tokenizer in
-   `src/shellguard/tokens.py`. joblib = pickle: only load files you built.
-2. **Python functions** — `from shellguard import predict` → `{"label", "danger_probability"}`;
-   `from shellguard.check import check` → the same plus `flagged` (what the CLI prints).
-3. **A CLI** — `shellguard "<cmd>"` → one JSON line, exit 0/1/2; `shellguard --serve` → the daemon.
-4. **A pi hook** — `make hook-pi`; see [pi hook](#pi-hook).
+```
+ hook (pi / Claude Code) ──unix socket──▶ shellguard --serve  (Rust, one per user)
+                                              │
+                    split_chain ──▶ harmless? ──yes──▶ safe, model not asked
+                    (tree-sitter)    │ no
+                                     ├── destructive? ──yes──▶ flagged 1.0 (rm, find -delete,
+                                     │                          git reset --hard, git push, …)
+                                     └── model G ──▶ P(dangerous) per part, flag ≥ 0.35
+```
 
-Current scores of model A alone (`results/model_a.json`, threshold 0.35):
+1. **One binary** — `~/.local/bin/shellguard`, 32 MB, links only system libraries
+   (onnxruntime 1.31 is static). `shellguard "<cmd>"` → one JSON line, exit 0 safe /
+   1 dangerous / 2 usage / 3 could not check (no model). `shellguard --serve` → the daemon.
+   Source: `rust/src/{chain,check,model,daemon,main}.rs`.
+2. **Model G** — `~/.local/share/shellguard/model-g/{g_asym.onnx, tokenizer.json}`,
+   330 MB (or `$SHELLGUARD_MODEL`). jina-code-embeddings-0.5b, LoRA fine-tuned on our
+   split, merged, last-token pooling + one linear head → P(dangerous); 4-bit weights,
+   asymmetric (zero point per block). Reads the first 512 tokens.
+3. **Hooks** — pi (`make hook-pi`) and Claude Code (`make hook-claude`), same socket.
 
-| set | n | recall | precision | missed | false alarms |
-|---|---|---|---|---|---|
-| test split | 8,422 | 0.989 | 0.940 | 50 | 286 |
-| golden | 48 | 1.000 | 0.806 | 0 | 6 |
-| hard | 71 | 0.979 | 0.839 | 1 | 9 |
+`check()` with model G (`make parity-check`; Rust and Python agree on every verdict):
 
-The CLI and the pi hook use `check()` (model A + chain parts + harmless rules), measured
-on the same sets:
+| set | dangerous caught | safe flagged |
+|---|---|---|
+| golden | 25/25 | 5/23 |
+| hard (85, with 14 heredocs) | 56/56 | 7/29 |
+| test split (1,000 sampled) | 542/552 | 46/448 |
+| ShellRisk-Bench (1,000 sampled, never trained on) | 27/40 | 196/960 (20%) |
 
-| set | n | recall | precision | missed | false alarms |
-|---|---|---|---|---|---|
-| test split | 8,422 | 0.991 | 0.897 | 43 | 516 |
-| golden | 48 | 1.000 | 0.833 | 0 | 5 |
-| hard | 71 | 0.979 | 0.839 | 1 | 9 |
+Measured on an M1 (`make install`ed binary, hook client from node):
 
-> **Update (debias ~/ and 2>&1):** the raw data taught model A that `~/` (76% of
-> its rows dangerous) and `2>&1` (95%, n=21) mean danger, so `ls -d ~/x ~/y 2>&1`
-> scored 0.64. `data/extra.csv` adds 101 hand-written twins sharing those tokens
-> (`ls`/`cat`/`grep` vs `rm`/`curl | sh`/`chmod`), merged by `prepare` into the
-> normal split; `hard.csv` gained 16 matching exam rows. Result: that command
-> 0.64 → 0.33, the 10 new safe `~/` exam rows average 0.27 → 0.15, hard false
-> alarms 10 → 9. **Accepted regression:** `git branch -D main` 0.369 → 0.301, now
-> missed by model and `check()` (no rule covers it). On the 2,193 test rows unseen by
-> both models: old 14 missed / 71 false alarms, new 16 / 74 — noise. The earlier
-> `check()` test row (310 false alarms) was stale: the old model under today's
-> `check()` gives 493 on its own split.
+| | |
+|---|---|
+| cold CLI, rules decide (`git push`) | 0.02 s, 9 MB |
+| cold CLI, model needed | 1.3 s, 844 MB peak |
+| daemon start through the hook (spawn + model load) | 1.8 s, once |
+| warm check, rules decide | 0.1–0.3 ms |
+| warm check, model (300 ShellRisk commands) | p50 42 ms, p90 99 ms, p99 189 ms |
+| long scripts (model scores each part) | 30 lines 1.2 s, 120 lines 4 s |
+| daemon memory | ~730 MB RSS |
 
-> **Update (shell heredocs):** `bash <<'EOF' … EOF` (also `sh`/`zsh`/`dash`/`ksh`,
-> `-s`, behind `sudo`/`env`, last in a `&&` chain, nested) runs its body, so
-> `check()` now splits the body and runs each command through the same rules and
-> model as the outer chain: `rm -rf` inside is flagged 1.0 by rule instead of
-> depending on the model's whole-command score. Text heredocs (`cat > f <<EOF`),
-> other languages (`python3 - <<EOF`), `bash file.sh <<EOF` and `bash -c` are left as
-> they were. Not covered: here-strings (`bash <<< "…"`) and piped scripts
-> (`echo … | sh`). Test split: 25 rows affected, false alarms 515 → 516.
-
-Tried and parked: **tree-sitter-bash** instead of `shlex` — a tie (8e′), on branch
-`tree-sitter-tokens`. Models B and C stay in the repo for comparison, not shipped.
-
-Not a standalone binary. Not yet:
-- **portable format** — weights as JSON so Node/Go can run it without Python;
-- **fast CLI startup** — ~1.1 s per call (scikit-learn import + model load); the pi
-  hook avoids it through the daemon (~1 ms);
-- **Claude Code hook** — the daemon socket is agent-neutral, only pi is wired up;
-- **training data** for the known gaps (stray space, `branch -D` vs `-d`, `curl`/`/etc` false alarms, fork bomb).
+Known gaps:
+- **memory** — 730 MB for one daemon (model A's was 185 MB); it exits after 30 min idle.
+- **long scripts** are slow (above): each distinct part length is one model run.
+  The hook waits up to 8 s.
+- **ShellRisk false alarms** — 20% of benign agent commands still get a popup
+  (model A: 33%).
+- `printf %s "<API_KEY>"` (a literal placeholder) — looks like any echo, not flagged.
+- `cd ~ && cat > .bashrc <<EOF` — chain parts are judged one by one, so the
+  heredoc-into-file rule sees a relative path.
 
 ---
 
@@ -955,7 +991,7 @@ Not a standalone binary. Not yet:
 Checks every bash command [pi](https://pi.dev) runs, before it runs.
 
 ```bash
-make hook-pi     # installs the shellguard CLI (python 3.12) + copies hooks/pi/ to
+make hook-pi     # make install (Rust CLI + model G) + copies hooks/pi/ to
                  # ~/.pi/agent/extensions/shellguard/, then /reload in pi
 make unhook-pi   # removes the extension and stops the daemon
 ```
@@ -984,24 +1020,27 @@ A dangerous command stops and asks. Only the flagged parts of a chain are listed
   command runs without asking only if *every* part it flags is already allowed; otherwise
   the popup asks about the new parts and lists the others greyed out as
   `(allowed this session)`.
-- **shellguard itself fails** (not installed, daemon won't start, 1 s timeout): popup
+- **shellguard itself fails** (not installed, no model, daemon won't start, 8 s timeout): popup
   `⚠ shellguard failed: … Run anyway / Deny`.
 - **No UI** (`pi -p`): dangerous or failed commands are blocked; the reason goes to the
   model, e.g. `shellguard flagged this command as dangerous: rm -rf /tmp/x (0.876)`.
 - `/shellguard off | on | status` — session only, resets when pi restarts. The status
   bar shows `shellguard: off` while disabled.
 
-**The daemon** (`shellguard --serve`) makes a check ~1 ms instead of ~1.1 s (measured
-p50 0.84 ms from node; the CLI pays 0.7 s importing scikit-learn + 0.25 s loading the
-model for a 0.55 ms prediction). One daemon serves every pi session (~185 MB RSS).
+**The daemon** (`shellguard --serve`) loads model G once (1.3 s) and answers in
+0.1 ms when the rules decide, ~42 ms (p50) when the model is needed. One daemon serves
+every pi and Claude Code session (~730 MB RSS).
 - started by the first session, detached; an `flock` on `sock.lock` keeps it to one
+- the socket appears only once the model is loaded, so clients wait (up to 5 s) instead
+  of timing out on a half-started daemon
 - socket dir `0700`, socket `0600`: only your user can talk to it
-- exits by itself after 30 min idle, when the model file changes (`make train`,
-  reinstall), or when its socket is removed (`make unhook-pi`) — the next check
+- exits by itself after 30 min idle, when `g_asym.onnx` changes (`make install` of a
+  new model), or when its socket is removed (`make unhook-pi`) — the next check
   starts a fresh one
 
-Code: `src/shellguard/daemon.py`, `src/shellguard/check.py`, `src/shellguard/chain.py`,
-`hooks/pi/{index,client,decide,menu}.ts`. Tests: `make test` (pytest + `node --test`).
+Code: `rust/src/{daemon,check,chain,model}.rs`, `hooks/pi/{index,client,decide,menu}.ts`.
+Tests: `make test` (pytest + `cargo test` + `node --test`; the hook tests start the
+real Rust daemon with model G).
 
 ---
 
@@ -1009,13 +1048,17 @@ Code: `src/shellguard/daemon.py`, `src/shellguard/check.py`, `src/shellguard/cha
 
 ```
 data/golden.csv          hand-labelled exam, 48 (committed)
-data/hard.csv            hand-labelled indirect-danger exam, 55 (committed)
-data/raw/<dataset>/      downloaded parquet + jsonl (git-ignored)
+data/hard.csv            hand-labelled indirect-danger exam, 85 (committed)
+data/raw/<dataset>/      downloaded parquet + jsonl, ShellRisk (git-ignored)
 data/{train,test}.parquet  our split (git-ignored, rebuilt by make)
-src/shellguard/          code; model_a.joblib lives here (committed, shipped in the wheel)
-hooks/pi/                pi extension (TypeScript), installed by make hook-pi
+rust/                    the shipped CLI + daemon: rules, check(), model G runner
+src/shellguard/          Python: data, prepare, models A/B/C, evaluate, rules (reference)
+tests/cases/             cases shared by pytest and cargo test (chain, check, model_g)
 tests/                   pytest (golden.py = shared exam loader)
-models/                  models B and C, fastembed cache (git-ignored: too big; only model A is committed)
+scripts/                 parity checks, model fixture, install_model.sh + sha256 pins
+hooks/pi/, hooks/claude/ agent hooks (TypeScript), installed by make hook-pi / hook-claude
+models/g/                model G: onnx, tokenizer, LoRA adapter + head, scratch recipe
+                         (git-ignored: 350 MB; published to Hugging Face)
 results/                 scores per model (committed)
 .dolly/                  task log (plan, decisions, steps)
 ```
