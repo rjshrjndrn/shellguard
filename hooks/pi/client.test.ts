@@ -98,6 +98,20 @@ test("daemon never answers: times out", async () => {
   srv.close();
 });
 
+test("default timeout waits for a model-scored long script (measured 1.2-4 s)", async () => {
+  // model G scores each distinct part length in its own run: a 30-line chain took
+  // 1.25 s, a 120-line one 4 s. A 1 s timeout turned those into "not checked" prompts.
+  const sock = tmpSock();
+  const reply = '{"command": "x", "label": "safe", "danger_probability": 0.1, "flagged": []}\n';
+  const srv = await fakeServer(sock, (s) => setTimeout(() => s.end(reply), 2500));
+  try {
+    const out = await check("x", { socket: sock, command: SG });
+    assert.equal((out as { label: string }).label, "safe");
+  } finally {
+    srv.close(); // an open server keeps node (and the test run) alive
+  }
+});
+
 test("daemon hangs up: error", async () => {
   const sock = tmpSock();
   const srv = await fakeServer(sock, (s) => s.destroy());

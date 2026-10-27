@@ -15,7 +15,7 @@ import type { Check } from "./decide.ts";
 export type Options = {
   socket?: string;
   command?: string[]; // how to run shellguard
-  timeoutMs?: number; // one request to a running daemon
+  timeoutMs?: number; // one request to a running daemon (default 8 s)
   startTimeoutMs?: number; // whole check when the daemon must be started (model load ~1-2 s)
 };
 
@@ -74,7 +74,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function check(command: string, opts: Options = {}): Promise<Check | { error: string }> {
   const sock = opts.socket ?? defaultSocket();
   const cmd = opts.command ?? ["shellguard"];
-  const timeoutMs = opts.timeoutMs ?? 1000;
+  // model G: ~20 ms a command, but a long script is scored part by part (120 lines: 4 s).
+  // Below Claude Code's 10 s hook timeout, so a hung daemon still surfaces as our error.
+  const timeoutMs = opts.timeoutMs ?? 8000;
   const deadline = Date.now() + (opts.startTimeoutMs ?? 5000);
   let lastStart = 0;
 
