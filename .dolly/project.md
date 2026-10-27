@@ -13,7 +13,7 @@ _TBD_
 
 ## Architecture
 
-Model A (char n-gram + shell-token TF-IDF, logistic regression, threshold 0.35) is the shipped model, committed at src/shellguard/model_a.joblib. check() in src/shellguard/check.py is the verdict used by the CLI, the daemon and the pi hook: chain split with tree-sitter-bash (chain.py), harmless plain parts skipped, dangerous if whole OR any non-harmless part >= 0.35. shellguard --serve is a shared daemon on ~/.cache/shellguard/sock (flock single-instance, exits on idle/model change/socket removal). hooks/pi/ is the pi extension, installed by make hook-pi (copy, not symlink).
+Shipped: one Rust binary (rust/) = rules (tree-sitter-bash, rust/src/chain.rs) + check() + model G via ort (CPU-pinned, no padding, opt level All) + unix-socket daemon. Model G files live outside git: models/g (dev), ~/.local/share/shellguard/model-g (installed), sha256-pinned in scripts/model_g.sha256. Python (src/shellguard) = data, prepare, models A/B/C, evaluate, and the reference rules; parity enforced by tests/cases/*.json + make parity-rules / parity-check / parity-model. Hooks (hooks/pi, hooks/claude) talk JSON lines over ~/.cache/shellguard/sock.
 
 ## Conventions
 
@@ -23,10 +23,7 @@ _TBD_
 
 ## Invariants
 
-- Model A averages evidence over the whole command: a dangerous part inside a long chain is diluted (rm -rf after safe commands drops from 0.71 to ~0.1). Splitting in check() is the safety net, not cosmetics.
-- tree-sitter attaches trailing redirects/heredocs to the whole && list; chain.py gives them to the last command.
-- Exam sets data/golden.csv and data/hard.csv are never trained on.
-- evaluate.py measures predict() (model alone); check() numbers are measured separately and are in the README.
+Rule changes go in BOTH src/shellguard/chain.py and rust/src/chain.rs, with cases in tests/cases/chain.json; make parity-rules must report 0 mismatches. Model G must never be batch-padded (moves scores up to 0.11) and must run CPU-only (ort default EP policy -> CoreML, 0.15 drift). Base model jina-code-embeddings-0.5b is CC BY-NC 4.0: G inherits it.
 
 ## Glossary
 
