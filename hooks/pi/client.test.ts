@@ -15,8 +15,10 @@ import os from "node:os";
 import path from "node:path";
 import { check, defaultSocket } from "./client.ts";
 
-const PY = path.resolve(import.meta.dirname, "../../.venv/bin/python");
-const SG = [PY, "-m", "shellguard"];
+// the Rust binary from `cargo build --release` (make test builds it first), with the
+// repo's model: the same daemon the installed hooks start
+const SG = [path.resolve(import.meta.dirname, "../../rust/target/release/shellguard")];
+process.env.SHELLGUARD_MODEL ??= path.resolve(import.meta.dirname, "../../models/g");
 const dirs: string[] = [];
 
 function tmpSock(): string {
@@ -61,7 +63,8 @@ test("no daemon: starts one, then answers warm in a few ms", async () => {
 test("leftover socket file from a crashed daemon: replaced", async () => {
   const sock = tmpSock();
   mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
-  spawnSync(PY, ["-c", "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", sock]);
+  // crashed daemon: a killed process leaves its socket file, nobody listens
+  spawnSync(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(sock)}, () => process.kill(process.pid, "SIGKILL"))`]);
   assert.ok(existsSync(sock));
   const out = await check("ls", { socket: sock, command: SG, startTimeoutMs: 20000 });
   assert.ok(!("error" in out) && out.label === "safe");

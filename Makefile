@@ -25,9 +25,9 @@ parity-rules: ## Rust rules == Python rules on every command in data/
 	cargo build -q --release --example rules_dump --manifest-path rust/Cargo.toml
 	uv run python scripts/parity_rules.py
 
-test: ## run all tests (python + rust + pi and claude hooks)
+test: ## run all tests (python training + rust + pi and claude hooks)
 	uv run pytest -q
-	cargo test -q --release --manifest-path rust/Cargo.toml
+	cargo test -q --release --manifest-path rust/Cargo.toml  # also builds the binary the hook tests run
 	node --test hooks/pi/*.test.ts hooks/claude/*.test.ts
 
 data: ## download pinned dataset to data/raw/

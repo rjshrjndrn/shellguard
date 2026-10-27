@@ -5,7 +5,7 @@
     CLAUDE_SETTINGS (.hooks.PreToolUse) += {matcher: Bash, node CLAUDE_HOOK/claude/hook.ts}
         idempotent, other hooks and keys untouched, bad JSON -> fail without writing
 
-`-o install` skips the global `uv tool install`; every path points into tmp_path,
+`-o install` skips the global `make install` (Rust CLI + model); every path points into tmp_path,
 so these tests never touch the real ~/.claude.
 """
 import json

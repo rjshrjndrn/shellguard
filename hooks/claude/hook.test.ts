@@ -17,7 +17,9 @@ import { commandOf, toReply } from "./hook.ts";
 import type { Check } from "../pi/decide.ts";
 
 const HOOK = path.resolve(import.meta.dirname, "hook.ts");
-const PY = path.resolve(import.meta.dirname, "../../.venv/bin/python");
+// the Rust binary from `cargo build --release` (make test builds it first), repo's model
+const SG = path.resolve(import.meta.dirname, "../../rust/target/release/shellguard");
+process.env.SHELLGUARD_MODEL ??= path.resolve(import.meta.dirname, "../../models/g");
 const dirs: string[] = [];
 after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true }); // socket gone -> daemon exits
@@ -84,7 +86,7 @@ test("never allow", () => {
 
 // --- end to end: node hook.ts < event, against a real daemon on a temp socket -----------
 
-function run(event: unknown, cmd = `${PY} -m shellguard`) {
+function run(event: unknown, cmd = SG) {
   const d = mkdtempSync("/tmp/sgh"); // unix socket paths max ~104 bytes on macOS
   dirs.push(d);
   const sock = path.join(d, "sock");
@@ -139,7 +141,7 @@ test("e2e: shellguard cannot start -> ask + systemMessage, exit 0", () => {
 test("e2e: with the daemon warm, a check takes < 150 ms (median of 5)", () => {
   const d = mkdtempSync("/tmp/sgh");
   dirs.push(d);
-  const env = { ...process.env, SHELLGUARD_SOCKET: path.join(d, "sock"), SHELLGUARD_CMD: `${PY} -m shellguard` };
+  const env = { ...process.env, SHELLGUARD_SOCKET: path.join(d, "sock"), SHELLGUARD_CMD: SG };
   const once = () => {
     const t = performance.now();
     const r = spawnSync("node", [HOOK], { input: JSON.stringify(bash("git status")), env, encoding: "utf8" });

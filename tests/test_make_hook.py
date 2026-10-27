@@ -1,6 +1,6 @@
 """make hook-pi / unhook-pi: install the pi extension by copying hooks/pi/.
 
-`-o install` tells make to treat the global `uv tool install` as already done, so these
+`-o install` tells make to treat the global `make install` (Rust CLI + model) as already done, so these
 tests never touch the real shellguard install or ~/.pi.
 """
 import subprocess
