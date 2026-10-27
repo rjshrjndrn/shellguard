@@ -987,6 +987,7 @@ dependencies = [
  "anyhow",
  "ort",
  "regex",
+ "serde",
  "serde_json",
  "sha2",
  "tokenizers",

@@ -1,4 +1,4 @@
-.PHONY: help test test-rust parity-rules parity-model data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
+.PHONY: help test test-rust parity-rules parity-model parity-check data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
 
 MODEL ?= baseline
 PI_EXT ?= $(HOME)/.pi/agent/extensions/shellguard
@@ -13,6 +13,10 @@ help: ## list targets
 
 test-rust: ## run the Rust port's tests (shared cases in tests/cases/; release: the model is too slow in debug)
 	cargo test -q --release --manifest-path rust/Cargo.toml
+
+parity-check: ## Rust check() == Python check() with model G on exams + samples (also prints catch/false-alarm counts)
+	cargo build -q --release --example check_dump --manifest-path rust/Cargo.toml
+	uv run python scripts/parity_check.py 1000
 
 parity-model: ## Rust model G == Python onnxruntime on all of tests/cases/model_g.json
 	SG_ALL=1 cargo test -q --release --manifest-path rust/Cargo.toml --test model_g -- --nocapture
