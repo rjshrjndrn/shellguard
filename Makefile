@@ -1,4 +1,4 @@
-.PHONY: help test test-rust parity-rules data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
+.PHONY: help test test-rust parity-rules parity-model data prepare eval train install hook-pi unhook-pi hook-claude unhook-claude
 
 MODEL ?= baseline
 PI_EXT ?= $(HOME)/.pi/agent/extensions/shellguard
@@ -11,8 +11,11 @@ SG_NOT_OURS = map(select([.hooks[]?.command // "" | contains("shellguard/claude/
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-test-rust: ## run the Rust port's tests (shared cases in tests/cases/)
-	cargo test -q --manifest-path rust/Cargo.toml
+test-rust: ## run the Rust port's tests (shared cases in tests/cases/; release: the model is too slow in debug)
+	cargo test -q --release --manifest-path rust/Cargo.toml
+
+parity-model: ## Rust model G == Python onnxruntime on all of tests/cases/model_g.json
+	SG_ALL=1 cargo test -q --release --manifest-path rust/Cargo.toml --test model_g -- --nocapture
 
 parity-rules: ## Rust rules == Python rules on every command in data/
 	cargo build -q --release --example rules_dump --manifest-path rust/Cargo.toml
@@ -20,7 +23,7 @@ parity-rules: ## Rust rules == Python rules on every command in data/
 
 test: ## run all tests (python + rust + pi and claude hooks)
 	uv run pytest -q
-	cargo test -q --manifest-path rust/Cargo.toml
+	cargo test -q --release --manifest-path rust/Cargo.toml
 	node --test hooks/pi/*.test.ts hooks/claude/*.test.ts
 
 data: ## download pinned dataset to data/raw/
