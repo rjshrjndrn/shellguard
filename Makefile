@@ -42,8 +42,11 @@ train: ## train MODEL into models/ (e.g. make train MODEL=model_a)
 eval: ## score MODEL (default baseline) on test split + golden set
 	uv run python -m shellguard.evaluate $(MODEL)
 
-install: ## install the shellguard CLI globally (python 3.12)
-	uv tool install --force --compile-bytecode --python 3.12 .
+install: ## install the shellguard CLI (Rust) to ~/.local/bin and model G to ~/.local/share/shellguard
+	cargo install --quiet --locked --force --path rust --root $(HOME)/.local
+	@if [ -f models/g/g_asym.onnx ]; then SHELLGUARD_MODEL_SRC=models/g scripts/install_model.sh; \
+	 else scripts/install_model.sh; fi
+	rm -f "$(SG_SOCK)"  # running daemon exits; next check starts the new one
 
 hook-pi: install ## install the pi extension into ~/.pi/agent/extensions/shellguard
 	rm -rf "$(PI_EXT)"
