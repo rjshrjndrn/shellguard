@@ -94,6 +94,26 @@ impl ModelG {
     }
 }
 
+impl crate::check::Scorer for ModelG {
+    fn score(&mut self, commands: &[&str]) -> Result<Vec<f32>> {
+        ModelG::score(self, commands)
+    }
+}
+
+/// Where the model lives: $SHELLGUARD_MODEL, else ~/.local/share/shellguard/model-g.
+pub fn default_dir() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("SHELLGUARD_MODEL") {
+        return d.into();
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+    data.join("shellguard").join("model-g")
+}
+
+/// The file whose change means "reinstalled": the daemon exits and is respawned.
+pub const MODEL_FILE: &str = "g_asym.onnx";
+
 /// Hex sha256, to tell which model file a fixture or daemon was built with.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
