@@ -238,6 +238,32 @@ fn exit_releases_lock_so_next_daemon_starts() {
 }
 
 #[test]
+fn socket_appears_only_after_the_model_is_loaded() {
+    // clients wait 1 s per request but poll for up to 5 s while the daemon starts: a
+    // socket that answers only after a 1.2 s load made the first check time out
+    let t = Tmp::new();
+    let sock = t.0.join("run").join("sock");
+    let model = t.0.join("model.bin");
+    std::fs::write(&model, "v1").unwrap();
+    let (s, o) = (sock.clone(), opts(&model, 30.0));
+    let th = std::thread::spawn(move || {
+        serve(&s, &o, || {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(Box::new(Fake) as Box<dyn Scorer + Send>)
+        })
+        .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!connectable(&sock), "socket accepts before the model is loaded");
+    wait_for(|| connectable(&sock));
+    let t0 = Instant::now();
+    request(&sock, r#"{"command": "ls"}"#).unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(100), "first answer waited {:?}", t0.elapsed());
+    std::fs::remove_file(&sock).unwrap();
+    th.join().unwrap();
+}
+
+#[test]
 fn failed_model_load_exits_with_reason() {
     let t = Tmp::new();
     let sock = t.0.join("run").join("sock");

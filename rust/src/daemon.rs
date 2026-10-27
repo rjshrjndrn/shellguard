@@ -56,10 +56,9 @@ fn file_id(p: &Path) -> Option<(u64, i64, i64, u64)> {
     std::fs::metadata(p).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec(), m.size()))
 }
 
-type Shared = Arc<Mutex<Option<Box<dyn Scorer + Send>>>>;
+type Shared = Arc<Mutex<Box<dyn Scorer + Send>>>;
 
 /// Run until a stop condition; return why ("idle", "model changed", ...).
-/// `load` runs after the socket is up: early requests wait for it instead of failing.
 pub fn serve(
     sock: &Path,
     opts: &Options,
@@ -77,14 +76,19 @@ pub fn serve(
         return Ok("already running".into());
     }
 
+    // load before binding: until the socket exists, clients see "not running" and keep
+    // polling (5 s); a socket that answered only after the ~1.2 s load timed them out (1 s)
     let model_id = file_id(&opts.model_file);
+    let loaded = match load() {
+        Ok(s) => s,
+        Err(e) => return Ok(format!("model failed to load: {e:#}")),
+    };
     let _ = std::fs::remove_file(sock); // we hold the lock: any socket file is a leftover
     let listener = UnixListener::bind(sock)?;
     std::fs::set_permissions(sock, Permissions::from_mode(0o600))?;
     let sock_id = file_id(sock);
 
-    let scorer: Shared = Arc::new(Mutex::new(None));
-    let loading = scorer.lock().unwrap_or_else(|e| e.into_inner()); // held until loaded
+    let scorer: Shared = Arc::new(Mutex::new(loaded));
     let last = Arc::new(Mutex::new(Instant::now()));
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -101,18 +105,7 @@ pub fn serve(
             }
         });
     }
-    let mut loading = loading;
-    let reason = match load() {
-        Ok(s) => {
-            *loading = Some(s);
-            drop(loading);
-            watch(sock, opts, sock_id, model_id, &last)
-        }
-        Err(e) => {
-            drop(loading);
-            format!("model failed to load: {e:#}")
-        }
-    };
+    let reason = watch(sock, opts, sock_id, model_id, &last);
 
     stop.store(true, Ordering::SeqCst);
     if reason != "socket gone" {
@@ -167,10 +160,7 @@ fn answer(line: &str, scorer: &Shared) -> Value {
         Err(e) => return serde_json::json!({"error": format!("bad request: {e}")}),
     };
     let mut guard = scorer.lock().unwrap_or_else(|e| e.into_inner()); // one model, one caller
-    let Some(s) = guard.as_mut() else {
-        return serde_json::json!({"error": "model not loaded"});
-    };
-    match check(&command, s.as_mut()) {
+    match check(&command, guard.as_mut()) {
         Ok(verdict) => serde_json::to_value(Answer { command: &command, verdict }).unwrap_or_default(),
         Err(e) => serde_json::json!({"error": format!("check failed: {e:#}")}),
     }
